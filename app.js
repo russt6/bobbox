@@ -3,7 +3,7 @@
 // Storage: IndexedDB ('albums' + 'tracks' metadata, 'blobs' for audio files and cover art).
 // Settings and the resume point live in localStorage.
 
-const VERSION = '0.1.0';          // keep in step with CACHE in sw.js
+const VERSION = '0.2.0';          // keep in step with CACHE in sw.js
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?)$/i;
 const ART_FILE = /^(cover|folder|front|album|albumart)[^/]*\.(jpe?g|png)$/i;
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
@@ -20,7 +20,8 @@ const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v1
 // ---------------- settings & resume state ----------------
 const SETTINGS_KEY = 'bobbox.settings', STATE_KEY = 'bobbox.state';
 function loadJSON(k) { try { return JSON.parse(localStorage.getItem(k)) || null; } catch { return null; } }
-const settings = Object.assign({ endMode: 'stop', keepAwake: true, pin: '', defaultCat: 'Unsorted' },
+const settings = Object.assign({ endMode: 'stop', keepAwake: true, pin: '', defaultCat: 'Unsorted',
+                                 driveLink: '', driveKey: '', lastSync: 0 },
                                loadJSON(SETTINGS_KEY));
 function saveSettings() { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
 
@@ -378,6 +379,10 @@ function openConfig() {
   $('pinInput').value = settings.pin;
   $('versionInfo').textContent = `Version ${VERSION} installed`;
   $('updateStatus').textContent = '';
+  $('driveLink').value = settings.driveLink;
+  $('driveKey').value = settings.driveKey;
+  if (!busy) driveSay('');
+  renderLastSync();
   renderLibList(); renderStorage();
   show('config');
 }
@@ -488,93 +493,276 @@ async function renderStorage() {
     (persisted ? 'Storage is marked persistent.' : 'Storage is not marked persistent yet (add BobBox to the Home Screen to help).');
 }
 
-// ---------------- import ----------------
-const dirOf = f => (f.webkitRelativePath || '').split('/').slice(0, -1).join('/');
+// ---------------- import (shared by "Add folder/files" and Google Drive sync) ----------------
+// An entry is one file: { name, path, get() -> Promise<Blob>, size?, id?, md5? }.
+// path is relative and ends with the file name; its last two folders are Category / Album.
 const cleanName = n => n.replace(/\.[^.]+$/, '').replace(/^\d{1,3}[\s.\-_]+/, '').trim() || n;
 const numFromName = n => { const m = n.match(/^(\d{1,3})(?!\d)/); return m ? +m[1] : undefined; };
+const isAudio = n => AUDIO_EXT.test(n) && !n.startsWith('._');
+const parentOf = p => p.split('/').slice(0, -1).join('/');
+const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';
 
-let importing = false;
+let busy = false, stopRequested = false;           // one import or sync at a time
 function status(msg) { $('importStatus').textContent = msg; }
+function setBusy(on) {
+  busy = on;
+  document.querySelectorAll('.config .btn, #driveSync').forEach(b => b.classList.toggle('disabled', on));
+}
+function stopError() { const e = new Error('stopped'); e.name = 'StopError'; return e; }
+
+// Group entries into albums: Map key -> { key, cat, folder, items, art }.
+// Loose files (no folder) are grouped by their tags, or skipped when allowLoose is false.
+async function groupEntries(entries, defCat, allowLoose = true) {
+  const artByDir = new Map();
+  for (const e of entries) {
+    if (ART_FILE.test(e.name) && !artByDir.has(parentOf(e.path))) artByDir.set(parentOf(e.path), e);
+  }
+  const groups = new Map();
+  for (const e of entries) {
+    if (!isAudio(e.name)) continue;
+    const parts = e.path.split('/').filter(Boolean);
+    let cat = defCat, folder;
+    if (parts.length >= 3) { cat = parts[parts.length - 3]; folder = parts[parts.length - 2]; }
+    else if (parts.length === 2) folder = parts[0];
+    else if (allowLoose) {
+      e.blob = await e.get(); e.tags = await readTags(e.blob);
+      folder = [e.tags.albumArtist || e.tags.artist, e.tags.album].filter(Boolean).join(' - ') || 'Unknown album';
+    } else continue;
+    const key = cat + '/' + folder;
+    if (!groups.has(key)) groups.set(key, { key, cat, folder, items: [], art: artByDir.get(parentOf(e.path)) || null });
+    groups.get(key).items.push(e);
+  }
+  return groups;
+}
+
+// Store one album (replacing any album with the same key). The album record is written last,
+// so an interrupted album never shows up half-finished.
+async function writeAlbum(g, extra, onFile) {
+  await deleteAlbum(g.key);
+  const d = await db();
+  const meta = {}; let pic = null;
+  for (const e of g.items) {
+    if (stopRequested) throw stopError();
+    onFile(e);
+    const raw = e.blob || await e.get();
+    const tags = e.tags || await readTags(raw);
+    e.blob = null; e.tags = null;
+    for (const k of ['albumArtist', 'artist', 'album']) if (!meta[k] && tags[k]) meta[k] = tags[k];
+    if (!pic && tags.picture) pic = tags.picture;
+    const ext = e.name.split('.').pop().toLowerCase();
+    const blob = raw.type.startsWith('audio/') ? raw : new Blob([raw], { type: MIME[ext] || 'audio/mpeg' });
+    const id = newId();
+    const t = d.transaction(['tracks', 'blobs'], 'readwrite');
+    t.objectStore('blobs').put(blob, id);
+    t.objectStore('tracks').put({
+      id, albumKey: g.key, fileName: e.name,
+      title: tags.title || cleanName(e.name),
+      trackNo: tags.track || numFromName(e.name), disc: tags.disc || 0,
+    });
+    await txDone(t);
+  }
+  const m = g.folder.match(/^(.+?)\s+-\s+(.+)$/);   // "Artist - Album" folder names
+  const album = {
+    key: g.key, category: g.cat, folder: g.folder,
+    artist: meta.albumArtist || meta.artist || (m && m[1]) || 'Unknown artist',
+    album: meta.album || (m ? m[2] : g.folder),
+    added: Date.now(), ...extra,
+  };
+  const art = pic || (g.art ? await g.art.get() : null);
+  const t = d.transaction(['albums', 'blobs'], 'readwrite');
+  if (art) t.objectStore('blobs').put(art, 'art:' + g.key);
+  t.objectStore('albums').put(album);
+  await txDone(t);
+}
 
 async function importFiles(fileList) {
-  if (importing) return;
-  const files = [...fileList];
-  const audioFiles = files.filter(f => AUDIO_EXT.test(f.name) && !f.name.startsWith('._'));
-  if (!audioFiles.length) { status('No music files found in that selection.'); return; }
-  importing = true;
-  document.querySelectorAll('.config .btn').forEach(b => b.style.opacity = .4);
+  if (busy) return;
+  const entries = [...fileList].map(f => ({ name: f.name, path: f.webkitRelativePath || f.name, get: async () => f }));
+  if (!entries.some(e => isAudio(e.name))) { status('No music files found in that selection.'); return; }
+  setBusy(true); stopRequested = false;
   try {
     const defCat = settings.defaultCat = $('defaultCat').value.trim() || 'Unsorted';
     saveSettings();
-    const artByDir = new Map();
-    for (const f of files) if (ART_FILE.test(f.name) && !artByDir.has(dirOf(f))) artByDir.set(dirOf(f), f);
-
-    // 1. read tags and group files into albums
-    const groups = new Map();
-    let n = 0;
-    for (const f of audioFiles) {
-      status(`Reading tags… ${++n} of ${audioFiles.length}`);
-      const tags = await readTags(f);
-      const parts = (f.webkitRelativePath || '').split('/').filter(Boolean);
-      let cat = defCat, folder;
-      if (parts.length >= 3) { cat = parts[parts.length - 3]; folder = parts[parts.length - 2]; }
-      else if (parts.length === 2) folder = parts[0];
-      else folder = [tags.albumArtist || tags.artist, tags.album].filter(Boolean).join(' - ') || 'Unknown album';
-      const key = cat + '/' + folder;
-      if (!groups.has(key)) groups.set(key, { key, cat, folder, dir: dirOf(f), items: [] });
-      groups.get(key).items.push({ f, tags });
-    }
-
-    // 2. copy into the app's storage, one album at a time
-    const d = await db();
-    let copied = 0;
+    status('Reading…');
+    const groups = await groupEntries(entries, defCat);
+    let total = 0, n = 0;
+    for (const g of groups.values()) total += g.items.length;
     for (const g of groups.values()) {
-      await deleteAlbum(g.key);                        // re-import replaces
-      const first = k => g.items.map(x => x.tags[k]).find(Boolean);
-      const m = g.folder.match(/^(.+?)\s+-\s+(.+)$/);   // "Artist - Album" folder names
-      const album = {
-        key: g.key, category: g.cat, folder: g.folder,
-        artist: first('albumArtist') || first('artist') || (m && m[1]) || 'Unknown artist',
-        album: first('album') || (m ? m[2] : g.folder),
-        added: Date.now(),
-      };
-      for (const { f, tags } of g.items) {
-        status(`Copying ${++copied} of ${audioFiles.length}: ${f.name}`);
-        const id = newId();
-        const ext = f.name.split('.').pop().toLowerCase();
-        const blob = f.type ? f : new Blob([f], { type: MIME[ext] || 'audio/mpeg' });
-        const t = d.transaction(['tracks', 'blobs'], 'readwrite');
-        t.objectStore('blobs').put(blob, id);
-        t.objectStore('tracks').put({
-          id, albumKey: g.key, fileName: f.name,
-          title: tags.title || cleanName(f.name),
-          trackNo: tags.track || numFromName(f.name), disc: tags.disc || 0,
-        });
-        await txDone(t);
-      }
-      const art = first('picture') || artByDir.get(g.dir);
-      const t = d.transaction(['albums', 'blobs'], 'readwrite');
-      if (art) t.objectStore('blobs').put(art, 'art:' + g.key);
-      t.objectStore('albums').put(album);                // written last: marks the album complete
-      await txDone(t);
+      await writeAlbum(g, { source: 'local' }, e => status(`Copying ${++n} of ${total}: ${e.name}`));
     }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    await afterLibraryChange();
-    status(`Added ${groups.size} album${groups.size === 1 ? '' : 's'} (${audioFiles.length} tracks).`);
+    status(`Added ${groups.size} album${groups.size === 1 ? '' : 's'} (${total} tracks).`);
   } catch (e) {
     console.error(e);
     status(`Import stopped: ${e.message || e}. ` +
            (e.name === 'QuotaExceededError' ? 'The iPad is out of space for BobBox.' : ''));
-    await afterLibraryChange();
   } finally {
-    importing = false;
-    document.querySelectorAll('.config .btn').forEach(b => b.style.opacity = '');
+    await afterLibraryChange();
+    setBusy(false);
   }
 }
 for (const id of ['folderInput', 'filesInput']) {
   $(id).addEventListener('change', async e => { await importFiles(e.target.files); e.target.value = ''; });
 }
 if (!('webkitdirectory' in document.createElement('input'))) $('folderBtn').hidden = true;
+
+// ---------------- Google Drive sync ----------------
+// Mirrors a Google Drive folder shared as "Anyone with the link" (Category / Album / tracks),
+// using the Drive API with an API key: no Google sign-in. Albums that came from Drive and are
+// no longer there are removed; albums added with "Add folder" are never touched.
+const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function driveSay(msg) { $('driveStatus').textContent = msg; }
+
+function driveFolderId(link) {
+  const s = (link || '').trim();
+  const m = s.match(/\/folders\/([\w-]{10,})/) || s.match(/[?&]id=([\w-]{10,})/) || s.match(/^([\w-]{10,})$/);
+  return m ? m[1] : null;
+}
+async function driveError(r) {
+  let msg = '';
+  try { msg = (await r.json()).error.message; } catch { /* not JSON */ }
+  const e = new Error(msg || `HTTP ${r.status}`); e.status = r.status; return e;
+}
+function driveMessage(e) {
+  const m = e.message || '';
+  if (e instanceof TypeError) return 'Could not reach Google Drive (no internet?)';
+  if (/API key not valid/i.test(m)) return "The API key isn't valid. Check it was pasted completely";
+  if (/has not been used|is disabled/i.test(m)) return 'The Google Drive API is not enabled in the Google Cloud project of this API key';
+  if (/referer|referrer/i.test(m)) return "This API key doesn't allow requests from this app's address (check the key's website restriction)";
+  if (e.status === 404) return "Folder or file not found. Is the folder shared as 'Anyone with the link'?";
+  if (e.status === 403) return 'Google Drive refused access: ' + m;
+  if (e.name === 'QuotaExceededError') return 'The iPad is out of space for BobBox';
+  return m || String(e);
+}
+async function driveList(folderId, key) {
+  const files = []; let pageToken = '';
+  do {
+    const q = new URLSearchParams({
+      q: `'${folderId}' in parents and trashed = false`, key, pageSize: '1000',
+      fields: 'nextPageToken, files(id, name, mimeType, size, md5Checksum)',
+      supportsAllDrives: 'true', includeItemsFromAllDrives: 'true',
+    });
+    if (pageToken) q.set('pageToken', pageToken);
+    const r = await fetch(`${DRIVE_API}?${q}`);
+    if (!r.ok) throw await driveError(r);
+    const j = await r.json();
+    files.push(...j.files); pageToken = j.nextPageToken;
+  } while (pageToken);
+  return files;
+}
+async function driveDownload(id, key) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(`${DRIVE_API}/${id}?alt=media&key=${encodeURIComponent(key)}`);
+      if (!r.ok) throw await driveError(r);
+      return await r.blob();
+    } catch (e) {
+      if (attempt >= 4 || [400, 401, 404].includes(e.status) || stopRequested) throw e;
+      await sleep(2000 * attempt);                 // brief network hiccup or rate limit: retry
+    }
+  }
+}
+async function driveWalk(folderId, key, path, depth, out) {
+  if (stopRequested) throw stopError();
+  for (const f of await driveList(folderId, key)) {
+    const p = path ? `${path}/${f.name}` : f.name;
+    if (f.mimeType === FOLDER_MIME) { if (depth < 4) await driveWalk(f.id, key, p, depth + 1, out); }
+    else if (isAudio(f.name) || ART_FILE.test(f.name)) {
+      out.push({ name: f.name, path: p, id: f.id, md5: f.md5Checksum, size: +f.size || 0,
+                 get: () => driveDownload(f.id, key) });
+    }
+  }
+  driveSay(`Looking through the Google Drive folder… ${out.length} files so far`);
+  return out;
+}
+const albumSig = g => [...g.items, ...(g.art ? [g.art] : [])].map(e => `${e.id}:${e.md5 || e.size}`).sort().join(',');
+
+let syncLock = null;                               // keep the screen on while downloading
+async function holdScreen(on) {
+  try {
+    if (on && !syncLock && 'wakeLock' in navigator) syncLock = await navigator.wakeLock.request('screen');
+    else if (!on && syncLock) { await syncLock.release(); syncLock = null; }
+  } catch { /* not available */ }
+}
+
+async function driveSync() {
+  if (busy) return;
+  const link = $('driveLink').value.trim(), key = $('driveKey').value.trim();
+  settings.driveLink = link; settings.driveKey = key; saveSettings();
+  const folderId = driveFolderId(link);
+  if (!folderId) { driveSay('Paste the link of the shared Google Drive folder first.'); return; }
+  if (!key) { driveSay('Paste the Google API key first.'); return; }
+  setBusy(true); stopRequested = false; $('driveStop').hidden = false; holdScreen(true);
+  let changed = false;
+  try {
+    driveSay('Looking through the Google Drive folder…');
+    const entries = await driveWalk(folderId, key, '', 0, []);
+    const groups = await groupEntries(entries, settings.defaultCat, false);
+    if (!groups.size) {
+      driveSay('No albums found. The Drive folder should contain Category folders, each holding Album folders with the music files.');
+      return;
+    }
+    const add = [], update = [], adopt = [], remove = [];
+    for (const g of groups.values()) {
+      g.sig = albumSig(g);
+      const a = LIB.albums.get(g.key);
+      if (!a) add.push(g);
+      else if (a.sig === g.sig) continue;
+      else if (!a.sig && (LIB.tracks.get(g.key) || []).length === g.items.length) adopt.push(g);  // same album added by hand
+      else update.push(g);
+    }
+    for (const a of LIB.albums.values()) if (a.source === 'drive' && !groups.has(a.key)) remove.push(a);
+
+    for (const g of adopt) {                      // already here: just remember it came from Drive
+      const a = { ...LIB.albums.get(g.key), source: 'drive', sig: g.sig };
+      const t = (await db()).transaction('albums', 'readwrite'); t.objectStore('albums').put(a); await txDone(t);
+    }
+    const todo = [...add, ...update];
+    if (!todo.length && !remove.length) {
+      driveSay(`Up to date: all ${groups.size} albums from Google Drive are on this iPad.`);
+      settings.lastSync = Date.now(); saveSettings();
+      return;
+    }
+    const bytes = todo.reduce((s, g) => s + g.items.reduce((t, e) => t + e.size, 0) + (g.art ? g.art.size : 0), 0);
+    const plan = [];
+    if (add.length) plan.push(`• add ${add.length} new album${add.length === 1 ? '' : 's'}`);
+    if (update.length) plan.push(`• update ${update.length} changed album${update.length === 1 ? '' : 's'}`);
+    if (remove.length) plan.push(`• remove ${remove.length} album${remove.length === 1 ? '' : 's'} no longer in the Drive folder`);
+    if (bytes) plan.push(`• download about ${fmtBytes(bytes)}`);
+    if (!confirm(`Google Drive sync will:\n${plan.join('\n')}\n\nKeep BobBox open on this screen until it finishes. Go ahead?`)) {
+      driveSay('Sync cancelled. Nothing was changed.');
+      return;
+    }
+    changed = true;
+    for (const a of remove) await deleteAlbum(a.key);
+    let i = 0;
+    for (const g of todo) {
+      i++; let n = 0;
+      await writeAlbum(g, { source: 'drive', sig: g.sig },
+        () => driveSay(`Album ${i} of ${todo.length}: ${g.folder}\nDownloading track ${++n} of ${g.items.length}…`));
+    }
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    settings.lastSync = Date.now(); saveSettings();
+    driveSay(`Sync finished: ${plan.filter(l => !l.includes('download')).map(l => l.slice(2)).join(', ')}.`);
+  } catch (e) {
+    console.error(e);
+    driveSay(e.name === 'StopError'
+      ? 'Stopped. Albums finished so far are kept; tap Sync again to continue.'
+      : `Sync stopped: ${driveMessage(e)}.` + (changed ? ' Albums finished so far are kept; tap Sync again to continue.' : ''));
+  } finally {
+    await afterLibraryChange();
+    setBusy(false); $('driveStop').hidden = true; holdScreen(false);
+    renderLastSync();
+  }
+}
+function renderLastSync() {
+  $('driveLast').textContent = settings.lastSync
+    ? 'Last synced ' + new Date(settings.lastSync).toLocaleString() : 'Not synced yet.';
+}
+$('driveSync').addEventListener('click', guarded(driveSync));
+$('driveStop').addEventListener('click', () => { stopRequested = true; driveSay('Stopping after this track…'); });
 
 // ---------------- desktop testing: drag lists with the mouse (touch scrolls natively) ----------------
 document.querySelectorAll('.list').forEach(list => {

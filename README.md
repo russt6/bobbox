@@ -22,6 +22,25 @@ press play. No account, no login, no internet needed once it's installed.
 
 After that the app and music work offline; the web server is only needed for updates.
 
+## Google Drive sync (optional)
+Lets a helper add albums remotely: put them in a Google Drive folder, then tap
+config › **Sync from Google Drive** on the iPad. No Google sign-in on the iPad.
+
+1. **Drive folder:** lay it out as `Category/Album/tracks` and share it as
+   *Anyone with the link – Viewer*. Copy the folder link.
+2. **API key** (one time, free), at https://console.cloud.google.com :
+   - create a project (e.g. "BobBox"),
+   - APIs & Services › Library › **Google Drive API** › Enable,
+   - APIs & Services › Credentials › Create credentials › **API key**, then edit the key:
+     *Application restrictions* › Websites › add `https://russt6.github.io/*`;
+     *API restrictions* › Restrict key › Google Drive API. Save and copy the key.
+3. On the iPad, config › paste the folder link and the API key › **Sync from Google Drive**.
+
+Sync shows what it will do (add / update / remove, download size) and asks first. It
+downloads new and changed albums, removes albums deleted from the Drive folder, and never
+touches albums added with "Add folder". Keep BobBox open until it finishes; if it is
+interrupted, finished albums are kept and the next sync continues.
+
 ## Development
 Plain HTML/CSS/JS, no build step or dependencies:
 `index.html`, `style.css`, `app.js` (UI, playback, IndexedDB storage, import), `id3.js`

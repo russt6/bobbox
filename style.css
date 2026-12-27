@@ -111,6 +111,10 @@ footer {
 .config .note { color: var(--dim); font-size: 15px; line-height: 1.4; }
 .status { min-height: 1.4em; font-size: 17px; color: var(--accent); margin: 6px 2px; }
 .danger { color: #ff7a7a !important; }
+.config input.wide { flex: 1; min-width: 0; max-width: 62%; }
+.disabled { opacity: .4; pointer-events: none; }
+#driveStatus { white-space: pre-line; }
+#driveStop[hidden] { display: none; }
 .file-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 /* ---------- PIN pad ---------- */

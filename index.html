@@ -66,6 +66,28 @@
     </div>
     <div id="importStatus" class="status"></div>
 
+    <h3>Google Drive sync</h3>
+    <p class="note">Keeps this iPad in step with a Google Drive folder laid out the same way
+      (<b>Category / Album / tracks</b>) and shared as <b>"Anyone with the link"</b>. Sync downloads new
+      and changed albums and removes albums that were deleted from the Drive folder. Albums added
+      with "Add folder" are left alone.</p>
+    <div class="row">
+      <label for="driveLink">Shared folder link</label>
+      <input id="driveLink" class="wide" placeholder="https://drive.google.com/drive/folders/…"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </div>
+    <div class="row">
+      <label for="driveKey">Google API key</label>
+      <input id="driveKey" class="wide" placeholder="AIza…"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </div>
+    <div class="row buttons">
+      <button id="driveSync" class="btn">Sync from Google Drive</button>
+      <button id="driveStop" hidden>Stop</button>
+      <span id="driveLast" class="note"></span>
+    </div>
+    <div id="driveStatus" class="status"></div>
+
     <h3>Library</h3>
     <div id="libList"></div>
 
