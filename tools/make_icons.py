@@ -1,23 +1,38 @@
-"""Draw the BobBox icon (a record with an amber label) at the sizes the app uses."""
+"""Draw the BobBox icon (two overlapping capital B's) at the sizes the app uses.
+
+A white B sits behind an amber B, offset up-left; a thin gap in the background colour
+separates the front letter so both stay readable at Home Screen size.
+"""
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 OUT = Path(__file__).resolve().parent.parent / "icons"
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+BG, AMBER, WHITE = (17, 17, 17), (255, 176, 0), (244, 244, 244)
+N = 1024              # draw large, then downsample for smooth edges
+SIZE = 640            # letter size at N
+OFFSET = (85, 55)     # how far each B is shifted from the centre
+GAP = 41              # width of the dark gap around the front B (odd number, pixels at N)
+
+
+def letter_mask(dx: int, dy: int) -> Image.Image:
+    m = Image.new("L", (N, N), 0)
+    d = ImageDraw.Draw(m)
+    f = ImageFont.truetype(FONT, SIZE)
+    l, t, r, b = d.textbbox((0, 0), "B", font=f)
+    d.text(((N - (r - l)) / 2 - l + dx, (N - (b - t)) / 2 - t + dy), "B", font=f, fill=255)
+    return m
+
 
 def icon(size: int) -> Image.Image:
-    s = 4 * size  # draw large, then downsample for smooth edges
-    im = Image.new("RGB", (s, s), "#111111")
-    d = ImageDraw.Draw(im)
-    c, r = s / 2, s * 0.40
-    d.ellipse([c - r, c - r, c + r, c + r], fill="#262626")
-    for f in (0.92, 0.80, 0.68, 0.56):  # grooves
-        rr = r * f
-        d.ellipse([c - rr, c - rr, c + rr, c + rr], outline="#3a3a3a", width=max(2, s // 160))
-    lr = r * 0.38
-    d.ellipse([c - lr, c - lr, c + lr, c + lr], fill="#ffb000")
-    hr = r * 0.06
-    d.ellipse([c - hr, c - hr, c + hr, c + hr], fill="#111111")
+    im = Image.new("RGB", (N, N), BG)
+    back = letter_mask(-OFFSET[0], -OFFSET[1])
+    front = letter_mask(OFFSET[0], OFFSET[1])
+    im.paste(WHITE, mask=back)
+    im.paste(BG, mask=front.filter(ImageFilter.MaxFilter(GAP)))
+    im.paste(AMBER, mask=front)
     return im.resize((size, size), Image.LANCZOS)
+
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)

@@ -3,7 +3,7 @@
 // Storage: IndexedDB ('albums' + 'tracks' metadata, 'blobs' for audio files and cover art).
 // Settings and the resume point live in localStorage.
 
-const VERSION = '0.2.1';          // keep in step with CACHE in sw.js
+const VERSION = '0.2.2';          // keep in step with CACHE in sw.js
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?)$/i;
 const ART_FILE = /^(cover|folder|front|album|albumart)[^/]*\.(jpe?g|png)$/i;
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
