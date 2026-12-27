@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="BobBox">
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>BobBox</title>
+</head>
+<body>
+
+<!-- ================= MAIN SCREEN ================= -->
+<div class="screen active" id="main">
+  <header>
+    <h1>Bob<span>Box</span></h1>
+    <button class="small-btn" id="openConfig">advanced config</button>
+  </header>
+
+  <main>
+    <section><h2>Category</h2><div class="list" id="cats"></div></section>
+    <section><h2>Album</h2><div class="list" id="albums"></div></section>
+    <section><h2>Track</h2><div class="list" id="tracks"></div></section>
+  </main>
+
+  <footer>
+    <button class="output" id="output">🔊 Speaker…</button>
+    <div class="transport">
+      <button id="prev" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M5 5h2.5v14H5zM20 5v14L9 12z"/></svg></button>
+      <button id="pp" class="big" aria-label="Play or pause"></button>
+      <button id="next" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M16.5 5H19v14h-2.5zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <div class="now"><div id="nowTitle"></div><div id="nowSub"></div></div>
+    <div class="readouts"><div id="time">0:00</div><small>time</small></div>
+  </footer>
+</div>
+
+<!-- ================= CONFIG SCREEN ================= -->
+<div class="screen" id="config">
+  <header>
+    <h1>Bob<span>Box</span> · config</h1>
+    <button class="small-btn big-back" id="closeConfig">◀ back to player</button>
+  </header>
+  <div class="config">
+
+    <h3>Add music</h3>
+    <p class="note">Pick a folder laid out as <b>Category / Album / tracks</b>. You can pick the whole
+      library folder, one category folder, or a single album folder. A single album folder, or loose
+      files, goes into the category typed below. Importing an album that's already here replaces it.</p>
+    <div class="row">
+      <label for="defaultCat">Category for a single album or loose files</label>
+      <input id="defaultCat" list="catList" value="Unsorted" autocomplete="off">
+      <datalist id="catList"></datalist>
+    </div>
+    <div class="row buttons">
+      <label class="btn" for="folderInput" id="folderBtn">Add folder…</label>
+      <label class="btn" for="filesInput">Add files…</label>
+      <input type="file" id="folderInput" webkitdirectory multiple class="file-hidden">
+      <input type="file" id="filesInput" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac" class="file-hidden">
+    </div>
+    <div id="importStatus" class="status"></div>
+
+    <h3>Library</h3>
+    <div id="libList"></div>
+
+    <h3>Playback</h3>
+    <div class="row">
+      <label for="endMode">At the end of an album</label>
+      <select id="endMode">
+        <option value="stop">Stop (back to track 1)</option>
+        <option value="loop">Play the album again</option>
+        <option value="next">Go on to the next album</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="keepAwake">Keep the screen on while playing</label>
+      <input type="checkbox" id="keepAwake">
+    </div>
+
+    <h3>Audio output</h3>
+    <p class="note">Pair speakers and headphones once in the iPad's Settings › Bluetooth. The
+      "Speaker…" button on the player opens the iPad's own output menu.</p>
+
+    <h3>Helper PIN</h3>
+    <div class="row">
+      <label for="pinInput">PIN for this screen (digits; leave empty for no PIN)</label>
+      <span><input id="pinInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off">
+      <button id="savePin">Save PIN</button></span>
+    </div>
+
+    <h3>Storage</h3>
+    <div id="storageInfo" class="note"></div>
+
+    <h3>App updates</h3>
+    <div class="row">
+      <span id="versionInfo"></span>
+      <button id="checkUpdate">Check for updates</button>
+    </div>
+    <div id="updateStatus" class="status"></div>
+  </div>
+</div>
+
+<!-- ================= PIN PAD ================= -->
+<div class="overlay" id="pinPad" hidden>
+  <div class="pinbox">
+    <div class="pinTitle">Helper PIN</div>
+    <div class="pinDots" id="pinDots"></div>
+    <div class="keys" id="pinKeys">
+      <button>1</button><button>2</button><button>3</button>
+      <button>4</button><button>5</button><button>6</button>
+      <button>7</button><button>8</button><button>9</button>
+      <button data-k="cancel" class="muted">Cancel</button><button>0</button><button data-k="del" class="muted">⌫</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<audio id="audio" x-webkit-airplay="allow" preload="auto"></audio>
+
+<script src="id3.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
