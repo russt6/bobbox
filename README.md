@@ -38,6 +38,11 @@ config › **Sync from Google Drive** on the iPad. No Google sign-in on the iPad
      *Application restrictions* › Websites › add `https://russt6.github.io/*`;
      *API restrictions* › Restrict key › Google Drive API. Save and copy the key.
 3. On the iPad, config › paste the folder link and the API key › **Sync from Google Drive**.
+   To avoid typing, put a file named `bobbox-settings.json` in the folder you import with
+   **Add folder…** (or pick it with **Add files…**):
+   `{"driveLink": "https://drive.google.com/drive/folders/…", "driveKey": "AIza…"}`
+   It may also set `"pin"`, `"endMode"` (`stop` / `loop` / `next`) and `"keepAwake"`.
+   Don't put this file in the shared Drive folder.
 
 Sync shows what it will do (add / update / remove, download size) and asks first. It
 downloads new and changed albums, removes albums deleted from the Drive folder, and never

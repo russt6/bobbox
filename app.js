@@ -3,7 +3,7 @@
 // Storage: IndexedDB ('albums' + 'tracks' metadata, 'blobs' for audio files and cover art).
 // Settings and the resume point live in localStorage.
 
-const VERSION = '0.2.4';          // keep in step with CACHE in sw.js
+const VERSION = '0.2.5';          // keep in step with CACHE in sw.js
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?)$/i;
 const ART_FILE = /^(cover|folder|front|album|albumart)[^/]*\.(jpe?g|png)$/i;
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
@@ -550,10 +550,34 @@ async function writeAlbum(g, extra, onFile) {
   await txDone(t);
 }
 
+// A "bobbox-settings.json" file picked along with the music (e.g. put on the iPad over USB)
+// fills in the settings, so the Drive link and API key never have to be typed on the iPad.
+const SETTINGS_FILE = /^bobbox-settings\.json$/i;
+async function applySettingsFile(file) {
+  let j;
+  try { j = JSON.parse(await file.text()); } catch { return 'bobbox-settings.json could not be read (not valid JSON).'; }
+  const got = [];
+  if (typeof j.driveLink === 'string' && driveFolderId(j.driveLink)) { settings.driveLink = j.driveLink.trim(); got.push('Google Drive link'); }
+  if (typeof j.driveKey === 'string' && /^AIza[\w-]{20,}$/.test(j.driveKey.trim())) { settings.driveKey = j.driveKey.trim(); got.push('API key'); }
+  if (typeof j.pin === 'string' && /^\d{0,8}$/.test(j.pin)) { settings.pin = j.pin; got.push('PIN'); }
+  if (['stop', 'loop', 'next'].includes(j.endMode)) { settings.endMode = j.endMode; got.push('end-of-album setting'); }
+  if (typeof j.keepAwake === 'boolean') { settings.keepAwake = j.keepAwake; got.push('screen-on setting'); }
+  if (!got.length) return 'bobbox-settings.json had no usable settings.';
+  saveSettings();
+  $('driveLink').value = settings.driveLink; $('driveKey').value = settings.driveKey;
+  $('pinInput').value = settings.pin; $('endMode').value = settings.endMode; $('keepAwake').checked = settings.keepAwake;
+  return `Settings loaded: ${got.join(', ')}.`;
+}
+
 async function importFiles(fileList) {
   if (busy) return;
-  const entries = [...fileList].map(f => ({ name: f.name, path: f.webkitRelativePath || f.name, get: async () => f }));
-  if (!entries.some(e => isAudio(e.name))) { status('No music files found in that selection.'); return; }
+  const files = [...fileList];
+  const settingsFile = files.find(f => SETTINGS_FILE.test(f.name));
+  const settingsMsg = settingsFile ? await applySettingsFile(settingsFile) : '';
+  const entries = files.map(f => ({ name: f.name, path: f.webkitRelativePath || f.name, get: async () => f }));
+  if (!entries.some(e => isAudio(e.name))) {
+    status(settingsMsg || 'No music files found in that selection.'); return;
+  }
   setBusy(true); stopRequested = false;
   try {
     const defCat = settings.defaultCat = $('defaultCat').value.trim() || 'Unsorted';
@@ -566,7 +590,7 @@ async function importFiles(fileList) {
       await writeAlbum(g, { source: 'local' }, e => status(`Copying ${++n} of ${total}: ${e.name}`));
     }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    status(`Added ${groups.size} album${groups.size === 1 ? '' : 's'} (${total} tracks).`);
+    status(`Added ${groups.size} album${groups.size === 1 ? '' : 's'} (${total} tracks).` + (settingsMsg ? ' ' + settingsMsg : ''));
   } catch (e) {
     console.error(e);
     status(`Import stopped: ${e.message || e}. ` +
