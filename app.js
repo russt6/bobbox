@@ -3,7 +3,7 @@
 // Storage: IndexedDB ('albums' + 'tracks' metadata, 'blobs' for audio files and cover art).
 // Settings and the resume point live in localStorage.
 
-const VERSION = '0.2.0';          // keep in step with CACHE in sw.js
+const VERSION = '0.2.1';          // keep in step with CACHE in sw.js
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?)$/i;
 const ART_FILE = /^(cover|folder|front|album|albumart)[^/]*\.(jpe?g|png)$/i;
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
@@ -613,7 +613,19 @@ if (!('webkitdirectory' in document.createElement('input'))) $('folderBtn').hidd
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Google blocks networks that download "too fast" with only an API key (its "automated
+// queries" page, which Safari reports as a network error). So: pace downloads, and when
+// blocked, wait it out and carry on by ourselves. Overridable for tests via window.BOBBOX_TEST.
+const DRIVE_PACE = Object.assign({
+  gapMs: 4000,                 // minimum time between starting two downloads
+  maxGapMs: 30000,             // the gap doubles after each block, up to this
+  stallMs: 45000,              // a download that receives nothing for this long is retried
+  blockWaitMs: 20 * 60000,     // how long to wait when Google is limiting downloads
+  maxBlockWaits: 6,            // give up after this many waits in one sync (~2 hours)
+}, window.BOBBOX_TEST || {});
+let driveProgress = '';        // "Album 3 of 47 … track 5 of 12", shown above any wait message
 function driveSay(msg) { $('driveStatus').textContent = msg; }
+function driveNote(extra) { driveSay(driveProgress + (extra ? '\n' + extra : '')); }
 
 function driveFolderId(link) {
   const s = (link || '').trim();
@@ -632,6 +644,7 @@ function driveMessage(e) {
   if (/has not been used|is disabled/i.test(m)) return 'The Google Drive API is not enabled in the Google Cloud project of this API key';
   if (/referer|referrer/i.test(m)) return "This API key doesn't allow requests from this app's address (check the key's website restriction)";
   if (e.status === 404) return "Folder or file not found. Is the folder shared as 'Anyone with the link'?";
+  if (e.status === 429) return m;
   if (e.status === 403) return 'Google Drive refused access: ' + m;
   if (e.name === 'QuotaExceededError') return 'The iPad is out of space for BobBox';
   return m || String(e);
@@ -652,15 +665,67 @@ async function driveList(folderId, key) {
   } while (pageToken);
   return files;
 }
+// fetch() a file as a Blob, aborting if no data arrives for DRIVE_PACE.stallMs.
+async function fetchBlob(url) {
+  const ctl = new AbortController(); let timer;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), DRIVE_PACE.stallMs); };
+  arm();
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    if (!r.ok) throw await driveError(r);
+    const reader = r.body.getReader(), parts = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); arm();
+    }
+    return new Blob(parts, { type: r.headers.get('content-type') || '' });
+  } finally { clearTimeout(timer); }
+}
+async function waitWithCountdown(ms, why) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (stopRequested) throw stopError();
+    driveNote(`${why} Continuing in ${fmtTime((end - Date.now()) / 1000)}. (Tap Stop to give up.)`);
+    await sleep(1000);
+  }
+}
+// Is Google answering at all? Listing still works while downloads are blocked, so a
+// successful listing means "limited", a failed one means "offline".
+async function driveReachable(key) {
+  try {
+    const q = new URLSearchParams({ q: `'${driveFolderId(settings.driveLink)}' in parents`, pageSize: '1', fields: 'files(id)', key });
+    return (await fetch(`${DRIVE_API}?${q}`)).ok;
+  } catch { return false; }
+}
+let lastDownload = 0, gapMs = DRIVE_PACE.gapMs, blockWaits = 0;
 async function driveDownload(id, key) {
+  const url = `${DRIVE_API}/${id}?alt=media&key=${encodeURIComponent(key)}`;
   for (let attempt = 1; ; attempt++) {
+    const wait = lastDownload + gapMs - Date.now();
+    if (wait > 0) await sleep(wait);
+    if (stopRequested) throw stopError();
+    lastDownload = Date.now();
     try {
-      const r = await fetch(`${DRIVE_API}/${id}?alt=media&key=${encodeURIComponent(key)}`);
-      if (!r.ok) throw await driveError(r);
-      return await r.blob();
+      return await fetchBlob(url);
     } catch (e) {
-      if (attempt >= 4 || [400, 401, 404].includes(e.status) || stopRequested) throw e;
-      await sleep(2000 * attempt);                 // brief network hiccup or rate limit: retry
+      if ([400, 401, 404].includes(e.status)) throw e;           // won't get better by retrying
+      if (stopRequested) throw stopError();
+      if (attempt < 3) {                                          // a hiccup: quick retries first
+        driveNote(`Download problem, retrying (${attempt} of 2)…`);
+        await sleep(5000 * attempt);
+        continue;
+      }
+      if (!(await driveReachable(key))) {
+        const err = new TypeError('offline'); throw err;          // -> "Could not reach Google Drive"
+      }
+      if (++blockWaits > DRIVE_PACE.maxBlockWaits) {
+        const err = new Error('Google Drive is still limiting downloads from this network. Try again in a few hours');
+        err.status = 429; throw err;
+      }
+      gapMs = Math.min(gapMs * 2, DRIVE_PACE.maxGapMs);           // go slower from now on
+      await waitWithCountdown(DRIVE_PACE.blockWaitMs, 'Google Drive is limiting downloads for a while.');
+      attempt = 0;
     }
   }
 }
@@ -695,6 +760,7 @@ async function driveSync() {
   if (!folderId) { driveSay('Paste the link of the shared Google Drive folder first.'); return; }
   if (!key) { driveSay('Paste the Google API key first.'); return; }
   setBusy(true); stopRequested = false; $('driveStop').hidden = false; holdScreen(true);
+  gapMs = DRIVE_PACE.gapMs; blockWaits = 0; driveProgress = '';
   let changed = false;
   try {
     driveSay('Looking through the Google Drive folder…');
@@ -741,7 +807,7 @@ async function driveSync() {
     for (const g of todo) {
       i++; let n = 0;
       await writeAlbum(g, { source: 'drive', sig: g.sig },
-        () => driveSay(`Album ${i} of ${todo.length}: ${g.folder}\nDownloading track ${++n} of ${g.items.length}…`));
+        e => { driveProgress = `Album ${i} of ${todo.length}: ${g.folder}\nDownloading track ${++n} of ${g.items.length}: ${e.name}`; driveNote(''); });
     }
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     settings.lastSync = Date.now(); saveSettings();
@@ -762,7 +828,7 @@ function renderLastSync() {
     ? 'Last synced ' + new Date(settings.lastSync).toLocaleString() : 'Not synced yet.';
 }
 $('driveSync').addEventListener('click', guarded(driveSync));
-$('driveStop').addEventListener('click', () => { stopRequested = true; driveSay('Stopping after this track…'); });
+$('driveStop').addEventListener('click', () => { stopRequested = true; driveNote('Stopping…'); });
 
 // ---------------- desktop testing: drag lists with the mouse (touch scrolls natively) ----------------
 document.querySelectorAll('.list').forEach(list => {

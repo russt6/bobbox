@@ -41,6 +41,12 @@ downloads new and changed albums, removes albums deleted from the Drive folder, 
 touches albums added with "Add folder". Keep BobBox open until it finishes; if it is
 interrupted, finished albums are kept and the next sync continues.
 
+Google blocks networks that download many files quickly with only an API key (its
+"automated queries" page). Sync therefore paces its downloads and, if blocked, waits 20
+minutes and carries on by itself (up to about two hours). For a large first load it is
+quicker to copy the music onto the iPad and use **Add folder…**: a later sync recognises
+those albums and doesn't download them again.
+
 ## Development
 Plain HTML/CSS/JS, no build step or dependencies:
 `index.html`, `style.css`, `app.js` (UI, playback, IndexedDB storage, import), `id3.js`
