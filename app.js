@@ -3,7 +3,7 @@
 // Storage: IndexedDB ('albums' + 'tracks' metadata, 'blobs' for audio files and cover art).
 // Settings and the resume point live in localStorage.
 
-const VERSION = '0.2.2';          // keep in step with CACHE in sw.js
+const VERSION = '0.2.3';          // keep in step with CACHE in sw.js
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?)$/i;
 const ART_FILE = /^(cover|folder|front|album|albumart)[^/]*\.(jpe?g|png)$/i;
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav',
@@ -383,7 +383,7 @@ function openConfig() {
   $('driveKey').value = settings.driveKey;
   if (!busy) driveSay('');
   renderLastSync();
-  renderLibList(); renderStorage();
+  renderCatOptions(); renderStorage();
   show('config');
 }
 $('endMode').addEventListener('change', e => { settings.endMode = e.target.value; saveSettings(); });
@@ -431,36 +431,11 @@ $('checkUpdate').addEventListener('click', guarded(async () => {
   setTimeout(() => location.reload(), 600);
 }));
 
-function renderLibList() {
-  const el = $('libList'); el.replaceChildren();
+// Suggestions for the "Category for a single album" field. (The library list with its Remove
+// buttons was taken out on purpose: music changes only via import or Google Drive sync.)
+function renderCatOptions() {
   $('catList').replaceChildren(...LIB.cats.map(c => Object.assign(document.createElement('option'), { value: c })));
-  if (!LIB.cats.length) { el.innerHTML = '<p class="note">No albums yet.</p>'; return; }
-  const row = (cls, label, btnText, data) => {
-    const r = document.createElement('div'); r.className = 'row ' + cls;
-    const s = document.createElement('span'); s.textContent = label;
-    const b = document.createElement('button'); b.className = 'danger'; b.textContent = btnText;
-    Object.assign(b.dataset, data);
-    r.append(s, b); el.append(r);
-  };
-  for (const c of LIB.cats) {
-    const albums = LIB.byCat.get(c);
-    row('cat', `${c} (${albums.length} album${albums.length === 1 ? '' : 's'})`, 'Remove category', { cat: c });
-    for (const a of albums) {
-      const n = (LIB.tracks.get(a.key) || []).length;
-      row('', `${a.artist} — ${a.album}  (${n} track${n === 1 ? '' : 's'})`, 'Remove', { key: a.key });
-    }
-  }
 }
-$('libList').addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  let keys, what;
-  if (b.dataset.cat) { keys = (LIB.byCat.get(b.dataset.cat) || []).map(a => a.key); what = `the whole "${b.dataset.cat}" category (${keys.length} albums)`; }
-  else { const a = LIB.albums.get(b.dataset.key); keys = [b.dataset.key]; what = `"${a.artist} — ${a.album}"`; }
-  if (!confirm(`Remove ${what} from this iPad?`)) return;
-  for (const k of keys) await deleteAlbum(k);
-  await afterLibraryChange();
-  toast('Removed.');
-});
 
 async function deleteAlbum(key) {
   if (P.albumKey === key) stopPlayback();
@@ -479,7 +454,7 @@ async function afterLibraryChange() {
   if (UI.cat && !LIB.byCat.has(UI.cat)) { UI.cat = null; UI.album = null; }
   if (UI.album && !LIB.tracks.has(UI.album)) UI.album = null;
   if (UI.album) ensureUrls(UI.album).catch(console.error);
-  pruneUrls(); renderLists(); renderLibList(); renderStorage(); saveState();
+  pruneUrls(); renderLists(); renderCatOptions(); renderStorage(); saveState();
 }
 
 async function renderStorage() {

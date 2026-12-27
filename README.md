@@ -10,8 +10,11 @@ press play. No account, no login, no internet needed once it's installed.
   the album. Big ⏮ ⏯ ⏭ buttons, a time readout, and a **Speaker…** button that opens the
   iPad's own audio output menu (AirPlay / Bluetooth).
 - It remembers exactly where you stopped (album, track, position).
-- **advanced config** (optionally PIN-protected) is for the helper: add or remove albums,
-  end-of-album behaviour, screen-awake, PIN, storage info, and **Check for updates**.
+- **advanced config** (optionally PIN-protected) is for the helper: add albums (folder import
+  or Google Drive sync), end-of-album behaviour, screen-awake, PIN, storage info, and
+  **Check for updates**. There is deliberately no way to delete or rename albums on the iPad:
+  the music changes only through an import or a sync (removing an album from the Drive
+  folder removes it at the next sync).
 
 ## Installing on an iPad
 1. Open the live URL in Safari, then Share › **Add to Home Screen**.

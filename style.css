@@ -101,7 +101,6 @@ footer {
   padding: 12px 14px; background: var(--panel); border-radius: 10px; margin-bottom: 8px; font-size: 18px;
 }
 .config .row.buttons { justify-content: flex-start; }
-.config .row.cat { background: #262626; font-weight: 600; margin-top: 14px; }
 .config select, .config button, .config input:not([type=checkbox]), .btn {
   font-size: 17px; padding: 10px 14px; border-radius: 8px;
   background: #2a2a2a; color: var(--text); border: 1px solid #444;
@@ -110,7 +109,6 @@ footer {
 .config input[type=checkbox] { width: 28px; height: 28px; }
 .config .note { color: var(--dim); font-size: 15px; line-height: 1.4; }
 .status { min-height: 1.4em; font-size: 17px; color: var(--accent); margin: 6px 2px; }
-.danger { color: #ff7a7a !important; }
 .config input.wide { flex: 1; min-width: 0; max-width: 62%; }
 .disabled { opacity: .4; pointer-events: none; }
 #driveStatus { white-space: pre-line; }
